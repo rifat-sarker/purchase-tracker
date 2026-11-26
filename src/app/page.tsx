@@ -17,14 +17,21 @@ import {
   useGetAnalyticsByCategoryQuery,
   useGetAnalyticsByMonthQuery,
   useGetUpcomingWarrantyQuery,
+  useGetWishlistQuery,
+  useCreateWishlistItemMutation,
+  useUpdateWishlistItemMutation,
+  useDeleteWishlistItemMutation,
+  useConvertWishlistToPurchaseMutation,
   downloadProductsCsv,
   resolveImageUrl,
   type Category,
   type Status,
   type ProductDTO,
+  type WishlistItem,
+  type WishlistPriority,
 } from '@/lib/api/productsApi';
 
-type Screen = 'catalog' | 'detail' | 'login' | 'dashboard' | 'form' | 'analytics' | 'warranty';
+type Screen = 'catalog' | 'detail' | 'login' | 'dashboard' | 'form' | 'analytics' | 'warranty' | 'wishlist';
 
 const CATEGORIES: Category[] = ['PHONE', 'LAPTOP', 'DESKTOP', 'MONITOR', 'HUB', 'CABLE', 'PENDRIVE', 'KEYBOARD', 'MOUSE', 'HEADPHONE', 'CHARGER', 'OTHER'];
 const STATUSES: Status[] = ['ACTIVE', 'SOLD', 'GIFTED', 'BROKEN', 'LOST'];
@@ -164,6 +171,19 @@ export default function GadgetTracker() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 6;
 
+  // ── wishlist state ──
+  type WishlistFormState = {
+    name: string; category: Category; brand: string; model: string;
+    estimatedPrice: string; currency: string; priority: WishlistPriority;
+    link: string; notes: string; tags: string;
+  };
+  const blankWishlistForm = (): WishlistFormState => ({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '' });
+  const [wishlistForm, setWishlistForm] = useState<WishlistFormState>(blankWishlistForm());
+  const [editingWishlistId, setEditingWishlistId] = useState<string | null>(null);
+  const [wishlistModal, setWishlistModal] = useState(false);
+  const [convertModal, setConvertModal] = useState<WishlistItem | null>(null);
+  const [convertForm, setConvertForm] = useState({ price: '', purchaseDate: new Date().toISOString().slice(0, 10), purchasedFrom: '', warrantyExpiry: '', serialNumber: '' });
+
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search), 350);
     return () => clearTimeout(t);
@@ -196,12 +216,18 @@ export default function GadgetTracker() {
   const byCategoryQuery = useGetAnalyticsByCategoryQuery(undefined, { skip: !owner || screen !== 'analytics' });
   const byMonthQuery = useGetAnalyticsByMonthQuery(undefined, { skip: !owner || screen !== 'analytics' });
   const upcomingWarrantyQuery = useGetUpcomingWarrantyQuery(undefined, { skip: !owner || screen !== 'warranty' });
+  const wishlistQuery = useGetWishlistQuery(undefined, { skip: !owner || screen !== 'wishlist' });
+  const wishlistItems = useMemo(() => wishlistQuery.data ?? [], [wishlistQuery.data]);
 
   const [loginMutation, { isLoading: loggingIn }] = useLoginMutation();
   const [logoutMutation] = useLogoutMutation();
   const [createProduct, { isLoading: creating }] = useCreateProductMutation();
   const [updateProduct, { isLoading: updating }] = useUpdateProductMutation();
   const [deleteProduct, { isLoading: deleting }] = useDeleteProductMutation();
+  const [createWishlistItem, { isLoading: savingWishlist }] = useCreateWishlistItemMutation();
+  const [updateWishlistItem] = useUpdateWishlistItemMutation();
+  const [deleteWishlistItem] = useDeleteWishlistItemMutation();
+  const [convertWishlistToPurchase, { isLoading: converting }] = useConvertWishlistToPurchaseMutation();
   const saving = creating || updating || deleting;
 
   const openForm = (id: string | null) => {
@@ -278,6 +304,71 @@ export default function GadgetTracker() {
     go('catalog');
   };
 
+  // ─── wishlist handlers ───
+
+  const openWishlistModal = (item?: WishlistItem) => {
+    if (item) {
+      setEditingWishlistId(item.id);
+      setWishlistForm({
+        name: item.name, category: item.category, brand: item.brand || '', model: item.model || '',
+        estimatedPrice: item.estimatedPrice !== null ? String(item.estimatedPrice) : '',
+        currency: item.currency, priority: item.priority,
+        link: item.link || '', notes: item.notes || '', tags: item.tags.join(', '),
+      });
+    } else {
+      setEditingWishlistId(null);
+      setWishlistForm({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '' });
+    }
+    setWishlistModal(true);
+  };
+
+  const saveWishlistItem = async () => {
+    if (!wishlistForm.name.trim()) { setErrorModal('Name is required.'); return; }
+    const payload = {
+      name: wishlistForm.name, category: wishlistForm.category,
+      brand: wishlistForm.brand || null, model: wishlistForm.model || null,
+      estimatedPrice: wishlistForm.estimatedPrice ? Number(wishlistForm.estimatedPrice) : null,
+      currency: wishlistForm.currency, priority: wishlistForm.priority,
+      link: wishlistForm.link || null, notes: wishlistForm.notes || null,
+      tags: wishlistForm.tags.split(',').map((t) => t.trim()).filter(Boolean),
+    };
+    try {
+      if (editingWishlistId) await updateWishlistItem({ id: editingWishlistId, ...payload }).unwrap();
+      else await createWishlistItem(payload).unwrap();
+      setWishlistModal(false);
+    } catch (err) { setErrorModal(apiErrorMessage(err, 'Could not save wishlist item.')); }
+  };
+
+  const removeWishlistItem = async (id: string) => {
+    try { await deleteWishlistItem(id).unwrap(); }
+    catch (err) { setErrorModal(apiErrorMessage(err, 'Could not remove wishlist item.')); }
+  };
+
+  const openConvertModal = (item: WishlistItem) => {
+    setConvertModal(item);
+    setConvertForm({
+      price: item.estimatedPrice !== null ? String(item.estimatedPrice) : '',
+      purchaseDate: new Date().toISOString().slice(0, 10),
+      purchasedFrom: '', warrantyExpiry: '', serialNumber: '',
+    });
+  };
+
+  const doConvertToPurchase = async () => {
+    if (!convertModal || !convertForm.price || !convertForm.purchaseDate) {
+      setErrorModal('Price and purchase date are required.'); return;
+    }
+    try {
+      await convertWishlistToPurchase({
+        id: convertModal.id, price: Number(convertForm.price),
+        purchaseDate: convertForm.purchaseDate,
+        purchasedFrom: convertForm.purchasedFrom || undefined,
+        warrantyExpiry: convertForm.warrantyExpiry || undefined,
+        serialNumber: convertForm.serialNumber || undefined,
+      }).unwrap();
+      setConvertModal(null);
+    } catch (err) { setErrorModal(apiErrorMessage(err, 'Could not convert to purchase.')); }
+  };
+
   // ─── derived render values ───
 
   const total = summaryQuery.data?.totalSpend ?? 0;
@@ -290,7 +381,7 @@ export default function GadgetTracker() {
   const detailP = detailQuery.data;
 
   const navItems: [string, Screen][] = owner
-    ? [['Catalog', 'catalog'], ['Dashboard', 'dashboard'], ['Analytics', 'analytics'], ['Warranty', 'warranty']]
+    ? [['Catalog', 'catalog'], ['Dashboard', 'dashboard'], ['Wishlist', 'wishlist'], ['Analytics', 'analytics'], ['Warranty', 'warranty']]
     : [['Catalog', 'catalog'], ['Sign in', 'login']];
 
   const dividerColor = { borderColor: 'var(--color-divider)' } as React.CSSProperties;
@@ -920,9 +1011,152 @@ export default function GadgetTracker() {
         </footer>
       )}
 
+      {/* ── WISHLIST SCREEN ── */}
+      {screen === 'wishlist' && (
+        <main className="flex-1 overflow-y-auto">
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between items-start gap-3 sm:gap-4 px-5 py-4 border-b-2" style={dividerColor}>
+            <div>
+              <div className="font-mono text-[10px] tracking-widest uppercase mb-1" style={{ color: 'var(--color-accent)' }}>Future purchases</div>
+              <h2 className="text-[26px] m-0">Wishlist</h2>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+              <button className="btn btn-primary w-full sm:w-auto justify-center" onClick={() => openWishlistModal()}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+                Add to wishlist
+              </button>
+            </div>
+          </section>
+          {wishlistQuery.isLoading ? (
+            <LoadingSpinner label="Loading wishlist…" />
+          ) : wishlistItems.length === 0 ? (
+            <StatusNote>Your wishlist is empty. Add items you want to buy in the future!</StatusNote>
+          ) : (
+            <section>
+              <div className="hidden md:block px-5 py-2 border-b-2 font-mono text-[9px] tracking-widest uppercase" style={{ color: 'color-mix(in srgb, var(--color-text) 50%, transparent)', ...dividerColor }}>
+                <div className="grid grid-cols-[1fr_1fr_120px_120px_auto] gap-5">
+                  <div>Item</div><div>Est. price</div><div>Priority</div><div>Category</div><div className="text-right">Actions</div>
+                </div>
+              </div>
+              {wishlistItems.map((w) => {
+                const priorityColor = w.priority === 'HIGH' ? 'var(--color-accent)' : w.priority === 'MEDIUM' ? '#c8a84b' : '#5a9e6f';
+                const priorityLabel = w.priority === 'HIGH' ? '🔴 High' : w.priority === 'MEDIUM' ? '🟡 Medium' : '🟢 Low';
+                return (
+                  <div key={w.id} className="grid grid-cols-1 md:grid-cols-[1fr_1fr_120px_120px_auto] items-center gap-y-2 gap-x-3 sm:gap-5 px-5 py-4 border-b hover:[background:color-mix(in_srgb,var(--color-text)_4%,transparent)]" style={dividerColor}>
+                    <div>
+                      <div className="font-[var(--font-heading)] font-extrabold text-[16px]">{w.name}</div>
+                      <div className="font-mono text-[11px]" style={{ color: 'color-mix(in srgb, var(--color-text) 55%, transparent)' }}>
+                        {[w.brand, w.model].filter(Boolean).join(' · ') || w.category}
+                        {w.link && <> · <a href={w.link} target="_blank" rel="noopener noreferrer" className="underline" style={{ color: 'var(--color-accent)' }} onClick={(e) => e.stopPropagation()}>Link ↗</a></>}
+                      </div>
+                      {w.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {w.tags.map((t) => <span key={t} className="tag tag-outline text-[8px] py-0.5 px-1.5">{t}</span>)}
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider md:hidden" style={{ color: 'color-mix(in srgb, var(--color-text) 50%, transparent)' }}>Est. price</div>
+                      <div className="font-[var(--font-heading)] font-extrabold text-[15px]">
+                        {w.estimatedPrice !== null ? money(w.estimatedPrice, w.currency) : <span style={{ color: 'color-mix(in srgb, var(--color-text) 35%, transparent)' }}>—</span>}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider md:hidden" style={{ color: 'color-mix(in srgb, var(--color-text) 50%, transparent)' }}>Priority</div>
+                      <span className="font-mono text-[11px] font-bold" style={{ color: priorityColor }}>{priorityLabel}</span>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-mono uppercase tracking-wider md:hidden" style={{ color: 'color-mix(in srgb, var(--color-text) 50%, transparent)' }}>Category</div>
+                      <span className="font-mono text-[11px]">{w.category}</span>
+                    </div>
+                    <div className="flex items-center justify-start md:justify-end gap-2">
+                      <button
+                        className="btn btn-primary text-[11px] px-3 py-1.5 min-h-0"
+                        style={{ background: 'var(--color-accent)', color: 'var(--color-bg)', borderColor: 'var(--color-accent)' }}
+                        onClick={() => openConvertModal(w)}
+                      >
+                        ✓ Bought it!
+                      </button>
+                      <button className="btn btn-ghost text-[11px]" onClick={() => openWishlistModal(w)}>Edit</button>
+                      <button className="btn btn-ghost text-[11px]" style={{ color: 'var(--color-accent)' }} onClick={() => removeWishlistItem(w.id)}>Remove</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+        </main>
+      )}
+
+      {/* ── WISHLIST ADD / EDIT MODAL ── */}
+      {wishlistModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(0,0,0,0.65)] backdrop-blur-sm">
+          <div className="bg-[var(--color-bg)] border-[3px] w-full max-w-lg shadow-[8px_8px_0_0_rgba(0,0,0,1)]" style={{ borderColor: 'var(--color-text)' }}>
+            <div className="flex items-center justify-between px-6 py-4 border-b-2" style={{ borderColor: 'var(--color-divider)' }}>
+              <h2 className="text-[22px] font-[var(--font-heading)] font-extrabold m-0">{editingWishlistId ? 'Edit wishlist item' : 'Add to wishlist'}</h2>
+              <button className="btn btn-ghost py-1 px-2" onClick={() => setWishlistModal(false)}>✕</button>
+            </div>
+            <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-4 overflow-y-auto max-h-[65vh]">
+              <div className="field col-span-2"><label>Name *</label><input className="input" value={wishlistForm.name} onChange={(e) => setWishlistForm((f) => ({ ...f, name: e.target.value }))} /></div>
+              <div className="field"><label>Category</label>
+                <select className="input" value={wishlistForm.category} onChange={(e) => setWishlistForm((f) => ({ ...f, category: e.target.value as Category }))}>
+                  {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div className="field"><label>Priority</label>
+                <select className="input" value={wishlistForm.priority} onChange={(e) => setWishlistForm((f) => ({ ...f, priority: e.target.value as WishlistPriority }))}>
+                  <option value="HIGH">🔴 High</option>
+                  <option value="MEDIUM">🟡 Medium</option>
+                  <option value="LOW">🟢 Low</option>
+                </select>
+              </div>
+              <div className="field"><label>Brand</label><input className="input" value={wishlistForm.brand} onChange={(e) => setWishlistForm((f) => ({ ...f, brand: e.target.value }))} /></div>
+              <div className="field"><label>Model</label><input className="input" value={wishlistForm.model} onChange={(e) => setWishlistForm((f) => ({ ...f, model: e.target.value }))} /></div>
+              <div className="field"><label>Est. price</label><input className="input" type="number" placeholder="0" value={wishlistForm.estimatedPrice} onChange={(e) => setWishlistForm((f) => ({ ...f, estimatedPrice: e.target.value }))} /></div>
+              <div className="field"><label>Currency</label><input className="input" value={wishlistForm.currency} onChange={(e) => setWishlistForm((f) => ({ ...f, currency: e.target.value }))} /></div>
+              <div className="field col-span-2"><label>Link (product page / shop)</label><input className="input" placeholder="https://…" value={wishlistForm.link} onChange={(e) => setWishlistForm((f) => ({ ...f, link: e.target.value }))} /></div>
+              <div className="field col-span-2"><label>Tags (comma separated)</label><input className="input" value={wishlistForm.tags} onChange={(e) => setWishlistForm((f) => ({ ...f, tags: e.target.value }))} /></div>
+              <div className="field col-span-2"><label>Notes</label><textarea className="input" rows={2} value={wishlistForm.notes} onChange={(e) => setWishlistForm((f) => ({ ...f, notes: e.target.value }))} /></div>
+            </div>
+            <div className="flex gap-2 justify-end px-6 py-4 border-t-2" style={{ borderColor: 'var(--color-divider)' }}>
+              <button className="btn btn-secondary" onClick={() => setWishlistModal(false)} disabled={savingWishlist}>Cancel</button>
+              <button className="btn btn-primary" onClick={saveWishlistItem} disabled={savingWishlist}>{savingWishlist ? 'Saving…' : 'Save'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── CONVERT TO PURCHASE MODAL ── */}
+      {convertModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[rgba(0,0,0,0.65)] backdrop-blur-sm">
+          <div className="bg-[var(--color-bg)] border-[3px] w-full max-w-md shadow-[8px_8px_0_0_rgba(0,0,0,1)]" style={{ borderColor: 'var(--color-accent)' }}>
+            <div className="px-6 py-4 border-b-2" style={{ borderColor: 'var(--color-divider)' }}>
+              <div className="font-mono text-[10px] tracking-widest uppercase mb-1" style={{ color: 'var(--color-accent)' }}>Mark as purchased</div>
+              <h2 className="text-[20px] font-[var(--font-heading)] font-extrabold m-0">{convertModal.name}</h2>
+            </div>
+            <div className="p-6 grid grid-cols-1 gap-4">
+              <div className="field"><label>Actual price paid *</label><input className="input" type="number" value={convertForm.price} onChange={(e) => setConvertForm((f) => ({ ...f, price: e.target.value }))} /></div>
+              <div className="field"><label>Purchase date *</label><input className="input" type="date" value={convertForm.purchaseDate} onChange={(e) => setConvertForm((f) => ({ ...f, purchaseDate: e.target.value }))} /></div>
+              <div className="field"><label>Purchased from</label><input className="input" placeholder="Shop / website" value={convertForm.purchasedFrom} onChange={(e) => setConvertForm((f) => ({ ...f, purchasedFrom: e.target.value }))} /></div>
+              <div className="field"><label>Warranty expiry</label><input className="input" type="date" value={convertForm.warrantyExpiry} onChange={(e) => setConvertForm((f) => ({ ...f, warrantyExpiry: e.target.value }))} /></div>
+              <div className="field"><label>Serial / IMEI</label><input className="input" value={convertForm.serialNumber} onChange={(e) => setConvertForm((f) => ({ ...f, serialNumber: e.target.value }))} /></div>
+            </div>
+            <div className="flex gap-2 justify-end px-6 py-4 border-t-2" style={{ borderColor: 'var(--color-divider)' }}>
+              <button className="btn btn-secondary" onClick={() => setConvertModal(null)} disabled={converting}>Cancel</button>
+              <button
+                className="btn btn-primary"
+                style={{ background: 'var(--color-accent)', color: 'var(--color-bg)', borderColor: 'var(--color-accent)' }}
+                onClick={doConvertToPurchase}
+                disabled={converting}
+              >
+                {converting ? 'Moving…' : '✓ I bought it!'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── CUSTOM DELETE MODAL ── */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-[rgba(0,0,0,0.6)] backdrop-blur-sm">
+      {confirmDelete && (        <div className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-[rgba(0,0,0,0.6)] backdrop-blur-sm">
           <div className="bg-[var(--color-bg)] border-[3px] p-7 md:p-10 max-w-md w-full shadow-[8px_8px_0_0_rgba(0,0,0,1)]" style={{ borderColor: 'var(--color-text)' }}>
             <h2 className="text-[28px] md:text-[34px] leading-[1.1] font-[var(--font-heading)] font-extrabold mb-4">Delete this entry?</h2>
             <p className="text-[15px] mb-8" style={{ color: 'color-mix(in srgb, var(--color-text) 70%, transparent)' }}>

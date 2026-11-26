@@ -20,6 +20,7 @@ export type Category =
   | 'PENDRIVE' | 'KEYBOARD' | 'MOUSE' | 'HEADPHONE' | 'CHARGER' | 'OTHER';
 
 export type Status = 'ACTIVE' | 'SOLD' | 'GIFTED' | 'BROKEN' | 'LOST';
+export type WishlistPriority = 'HIGH' | 'MEDIUM' | 'LOW';
 
 // Matches the backend's ProductPublicDTO/ProductOwnerDTO union (product.dto.ts)
 // flattened into one type — the owner-only fields are simply absent on the
@@ -96,6 +97,28 @@ export interface UpcomingWarrantyItem {
   warrantyNotified: boolean;
 }
 
+export interface WishlistItem {
+  id: string;
+  name: string;
+  category: Category;
+  brand: string | null;
+  model: string | null;
+  estimatedPrice: number | null;
+  currency: string;
+  priority: WishlistPriority;
+  link: string | null;
+  notes: string | null;
+  referenceImage: string | null;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GetWishlistParams {
+  category?: string;
+  priority?: WishlistPriority;
+}
+
 const rawBaseQuery = fetchBaseQuery({
   baseUrl: API_BASE_URL,
   // Needed so the httpOnly refresh-token cookie set by /auth/login travels
@@ -157,7 +180,7 @@ const baseQueryWithReauth: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQue
 export const productsApi = createApi({
   reducerPath: 'productsApi',
   baseQuery: baseQueryWithReauth,
-  tagTypes: ['Product', 'Analytics'],
+  tagTypes: ['Product', 'Analytics', 'Wishlist'],
   // Auto-refetch active queries when the tab regains focus or the network
   // comes back — paired with setupListeners(store.dispatch) in store.ts.
   // Keeps the dashboard/catalog honest without a manual reload if data
@@ -225,6 +248,38 @@ export const productsApi = createApi({
       transformResponse: (res: Envelope<UpcomingWarrantyItem[]>) => res.data,
       providesTags: ['Analytics'],
     }),
+
+    // ── Wishlist ──
+    getWishlist: builder.query<WishlistItem[], GetWishlistParams | void>({
+      query: (params) => ({ url: '/wishlist', params: params || undefined }),
+      transformResponse: (res: Envelope<WishlistItem[]>) => res.data,
+      providesTags: (result) =>
+        result
+          ? [...result.map((w) => ({ type: 'Wishlist' as const, id: w.id })), { type: 'Wishlist' as const, id: 'LIST' }]
+          : [{ type: 'Wishlist' as const, id: 'LIST' }],
+    }),
+    createWishlistItem: builder.mutation<WishlistItem, Partial<WishlistItem> & { name: string; category: Category }>({
+      query: (body) => ({ url: '/wishlist', method: 'POST', body }),
+      transformResponse: (res: Envelope<WishlistItem>) => res.data,
+      invalidatesTags: [{ type: 'Wishlist', id: 'LIST' }],
+    }),
+    updateWishlistItem: builder.mutation<WishlistItem, { id: string } & Partial<WishlistItem>>({
+      query: ({ id, ...body }) => ({ url: `/wishlist/${id}`, method: 'PATCH', body }),
+      transformResponse: (res: Envelope<WishlistItem>) => res.data,
+      invalidatesTags: (result, error, { id }) => [{ type: 'Wishlist', id }, { type: 'Wishlist', id: 'LIST' }],
+    }),
+    deleteWishlistItem: builder.mutation<void, string>({
+      query: (id) => ({ url: `/wishlist/${id}`, method: 'DELETE' }),
+      invalidatesTags: (result, error, id) => [{ type: 'Wishlist', id }, { type: 'Wishlist', id: 'LIST' }],
+    }),
+    convertWishlistToPurchase: builder.mutation<
+      ProductDTO,
+      { id: string; price: number; purchaseDate: string; purchasedFrom?: string; warrantyExpiry?: string; serialNumber?: string }
+    >({
+      query: ({ id, ...body }) => ({ url: `/wishlist/${id}/purchase`, method: 'POST', body }),
+      transformResponse: (res: Envelope<ProductDTO>) => res.data,
+      invalidatesTags: [{ type: 'Wishlist', id: 'LIST' }, { type: 'Product', id: 'LIST' }, 'Analytics'],
+    }),
   }),
 });
 
@@ -241,6 +296,11 @@ export const {
   useGetAnalyticsByCategoryQuery,
   useGetAnalyticsByMonthQuery,
   useGetUpcomingWarrantyQuery,
+  useGetWishlistQuery,
+  useCreateWishlistItemMutation,
+  useUpdateWishlistItemMutation,
+  useDeleteWishlistItemMutation,
+  useConvertWishlistToPurchaseMutation,
 } = productsApi;
 
 /**
