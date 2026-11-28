@@ -175,10 +175,12 @@ export default function GadgetTracker() {
   type WishlistFormState = {
     name: string; category: Category; brand: string; model: string;
     estimatedPrice: string; currency: string; priority: WishlistPriority;
-    link: string; notes: string; tags: string;
+    link: string; notes: string; tags: string; referenceImage: string;
   };
-  const blankWishlistForm = (): WishlistFormState => ({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '' });
+  const blankWishlistForm = (): WishlistFormState => ({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '', referenceImage: '' });
   const [wishlistForm, setWishlistForm] = useState<WishlistFormState>(blankWishlistForm());
+  const [wishlistImageFile, setWishlistImageFile] = useState<File | null>(null);
+  const [wishlistImagePreview, setWishlistImagePreview] = useState<string | null>(null);
   const [editingWishlistId, setEditingWishlistId] = useState<string | null>(null);
   const [wishlistModal, setWishlistModal] = useState(false);
   const [convertModal, setConvertModal] = useState<WishlistItem | null>(null);
@@ -314,28 +316,43 @@ export default function GadgetTracker() {
         estimatedPrice: item.estimatedPrice !== null ? String(item.estimatedPrice) : '',
         currency: item.currency, priority: item.priority,
         link: item.link || '', notes: item.notes || '', tags: item.tags.join(', '),
+        referenceImage: item.referenceImage || '',
       });
+      setWishlistImagePreview(resolveImageUrl(item.referenceImage) || null);
     } else {
       setEditingWishlistId(null);
-      setWishlistForm({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '' });
+      setWishlistForm({ name: '', category: 'PHONE', brand: '', model: '', estimatedPrice: '', currency: 'BDT', priority: 'MEDIUM', link: '', notes: '', tags: '', referenceImage: '' });
+      setWishlistImagePreview(null);
     }
+    setWishlistImageFile(null);
     setWishlistModal(true);
   };
 
   const saveWishlistItem = async () => {
     if (!wishlistForm.name.trim()) { setErrorModal('Name is required.'); return; }
-    const payload = {
-      name: wishlistForm.name, category: wishlistForm.category,
-      brand: wishlistForm.brand || null, model: wishlistForm.model || null,
-      estimatedPrice: wishlistForm.estimatedPrice ? Number(wishlistForm.estimatedPrice) : null,
-      currency: wishlistForm.currency, priority: wishlistForm.priority,
-      link: wishlistForm.link || null, notes: wishlistForm.notes || null,
-      tags: wishlistForm.tags.split(',').map((t) => t.trim()).filter(Boolean),
-    };
+    const fd = new FormData();
+    fd.append('name', wishlistForm.name);
+    fd.append('category', wishlistForm.category);
+    fd.append('priority', wishlistForm.priority);
+    fd.append('currency', wishlistForm.currency);
+    if (wishlistForm.brand) fd.append('brand', wishlistForm.brand);
+    if (wishlistForm.model) fd.append('model', wishlistForm.model);
+    if (wishlistForm.estimatedPrice) fd.append('estimatedPrice', wishlistForm.estimatedPrice);
+    if (wishlistForm.link) fd.append('link', wishlistForm.link);
+    if (wishlistForm.notes) fd.append('notes', wishlistForm.notes);
+    if (wishlistForm.tags) fd.append('tags', wishlistForm.tags);
+    // image: file takes priority over URL text
+    if (wishlistImageFile) {
+      fd.append('referenceImage', wishlistImageFile);
+    } else if (wishlistForm.referenceImage) {
+      fd.append('referenceImage', wishlistForm.referenceImage);
+    }
     try {
-      if (editingWishlistId) await updateWishlistItem({ id: editingWishlistId, ...payload }).unwrap();
-      else await createWishlistItem(payload).unwrap();
+      if (editingWishlistId) await updateWishlistItem({ id: editingWishlistId, formData: fd }).unwrap();
+      else await createWishlistItem(fd).unwrap();
       setWishlistModal(false);
+      setWishlistImageFile(null);
+      setWishlistImagePreview(null);
     } catch (err) { setErrorModal(apiErrorMessage(err, 'Could not save wishlist item.')); }
   };
 
@@ -1033,15 +1050,22 @@ export default function GadgetTracker() {
           ) : (
             <section>
               <div className="hidden md:block px-5 py-2 border-b-2 font-mono text-[9px] tracking-widest uppercase" style={{ color: 'color-mix(in srgb, var(--color-text) 50%, transparent)', ...dividerColor }}>
-                <div className="grid grid-cols-[1fr_1fr_120px_120px_auto] gap-5">
-                  <div>Item</div><div>Est. price</div><div>Priority</div><div>Category</div><div className="text-right">Actions</div>
+                <div className="grid grid-cols-[72px_1fr_1fr_120px_120px_auto] gap-5">
+                  <div></div><div>Item</div><div>Est. price</div><div>Priority</div><div>Category</div><div className="text-right">Actions</div>
                 </div>
               </div>
               {wishlistItems.map((w) => {
                 const priorityColor = w.priority === 'HIGH' ? 'var(--color-accent)' : w.priority === 'MEDIUM' ? '#c8a84b' : '#5a9e6f';
                 const priorityLabel = w.priority === 'HIGH' ? '🔴 High' : w.priority === 'MEDIUM' ? '🟡 Medium' : '🟢 Low';
+                const wImg = resolveImageUrl(w.referenceImage);
                 return (
-                  <div key={w.id} className="grid grid-cols-1 md:grid-cols-[1fr_1fr_120px_120px_auto] items-center gap-y-2 gap-x-3 sm:gap-5 px-5 py-4 border-b hover:[background:color-mix(in_srgb,var(--color-text)_4%,transparent)]" style={dividerColor}>
+                  <div key={w.id} className="grid grid-cols-1 md:grid-cols-[72px_1fr_1fr_120px_120px_auto] items-center gap-y-2 gap-x-3 sm:gap-5 px-5 py-4 border-b hover:[background:color-mix(in_srgb,var(--color-text)_4%,transparent)]" style={dividerColor}>
+                    {/* image thumbnail — hidden on mobile */}
+                    {wImg ? (
+                      <img src={wImg} alt={w.name} className="h-[52px] w-[72px] object-cover grayscale hidden md:block rounded border" style={{ borderColor: 'var(--color-divider)' }} />
+                    ) : (
+                      <PlaceholderBox label="photo" className="h-[52px] hidden md:flex" />
+                    )}
                     <div>
                       <div className="font-[var(--font-heading)] font-extrabold text-[16px]">{w.name}</div>
                       <div className="font-mono text-[11px]" style={{ color: 'color-mix(in srgb, var(--color-text) 55%, transparent)' }}>
@@ -1116,6 +1140,60 @@ export default function GadgetTracker() {
               <div className="field col-span-2"><label>Link (product page / shop)</label><input className="input" placeholder="https://…" value={wishlistForm.link} onChange={(e) => setWishlistForm((f) => ({ ...f, link: e.target.value }))} /></div>
               <div className="field col-span-2"><label>Tags (comma separated)</label><input className="input" value={wishlistForm.tags} onChange={(e) => setWishlistForm((f) => ({ ...f, tags: e.target.value }))} /></div>
               <div className="field col-span-2"><label>Notes</label><textarea className="input" rows={2} value={wishlistForm.notes} onChange={(e) => setWishlistForm((f) => ({ ...f, notes: e.target.value }))} /></div>
+
+              {/* ── Image ── */}
+              <div className="col-span-2 border-t pt-4" style={{ borderColor: 'var(--color-divider)' }}>
+                <div className="text-[10px] font-mono uppercase tracking-wider mb-3" style={{ color: 'color-mix(in srgb, var(--color-text) 55%, transparent)' }}>Reference image</div>
+                <div className="flex gap-3 items-start">
+                  {/* preview */}
+                  <div className="shrink-0 w-[80px] h-[80px] border-2 flex items-center justify-center overflow-hidden" style={{ borderColor: 'var(--color-divider)' }}>
+                    {wishlistImagePreview ? (
+                      <img src={wishlistImagePreview} alt="preview" className="w-full h-full object-cover grayscale" />
+                    ) : (
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-center px-1" style={{ color: 'color-mix(in srgb, var(--color-text) 35%, transparent)' }}>No image</span>
+                    )}
+                  </div>
+                  <div className="flex-1 flex flex-col gap-2">
+                    {/* file upload */}
+                    <label className="btn btn-secondary text-[11px] cursor-pointer text-center">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="inline mr-1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      Upload image
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          setWishlistImageFile(file);
+                          setWishlistImagePreview(URL.createObjectURL(file));
+                          setWishlistForm((f) => ({ ...f, referenceImage: '' }));
+                        }}
+                      />
+                    </label>
+                    {/* or URL */}
+                    <input
+                      className="input text-[12px]"
+                      placeholder="…or paste image URL"
+                      value={wishlistForm.referenceImage}
+                      onChange={(e) => {
+                        setWishlistForm((f) => ({ ...f, referenceImage: e.target.value }));
+                        setWishlistImageFile(null);
+                        setWishlistImagePreview(e.target.value || null);
+                      }}
+                    />
+                    {(wishlistImageFile || wishlistForm.referenceImage) && (
+                      <button
+                        className="text-[10px] font-mono uppercase tracking-wider text-left"
+                        style={{ color: 'var(--color-accent)' }}
+                        onClick={() => { setWishlistImageFile(null); setWishlistImagePreview(null); setWishlistForm((f) => ({ ...f, referenceImage: '' })); }}
+                      >
+                        ✕ Remove image
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
             <div className="flex gap-2 justify-end px-6 py-4 border-t-2" style={{ borderColor: 'var(--color-divider)' }}>
               <button className="btn btn-secondary" onClick={() => setWishlistModal(false)} disabled={savingWishlist}>Cancel</button>

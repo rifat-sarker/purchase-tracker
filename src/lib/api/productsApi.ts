@@ -258,13 +258,13 @@ export const productsApi = createApi({
           ? [...result.map((w) => ({ type: 'Wishlist' as const, id: w.id })), { type: 'Wishlist' as const, id: 'LIST' }]
           : [{ type: 'Wishlist' as const, id: 'LIST' }],
     }),
-    createWishlistItem: builder.mutation<WishlistItem, Partial<WishlistItem> & { name: string; category: Category }>({
-      query: (body) => ({ url: '/wishlist', method: 'POST', body }),
+    createWishlistItem: builder.mutation<WishlistItem, FormData>({
+      query: (formData) => ({ url: '/wishlist', method: 'POST', body: formData }),
       transformResponse: (res: Envelope<WishlistItem>) => res.data,
       invalidatesTags: [{ type: 'Wishlist', id: 'LIST' }],
     }),
-    updateWishlistItem: builder.mutation<WishlistItem, { id: string } & Partial<WishlistItem>>({
-      query: ({ id, ...body }) => ({ url: `/wishlist/${id}`, method: 'PATCH', body }),
+    updateWishlistItem: builder.mutation<WishlistItem, { id: string; formData: FormData }>({
+      query: ({ id, formData }) => ({ url: `/wishlist/${id}`, method: 'PATCH', body: formData }),
       transformResponse: (res: Envelope<WishlistItem>) => res.data,
       invalidatesTags: (result, error, { id }) => [{ type: 'Wishlist', id }, { type: 'Wishlist', id: 'LIST' }],
     }),
